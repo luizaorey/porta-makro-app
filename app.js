@@ -80,7 +80,7 @@ async function poll() {
     conferirComando();
   } catch (e) { falhaRede = true; }
   render();
-  timerPoll = setTimeout(poll, document.hidden ? 4000 : backend.modo === 'simulacao' ? 500 : 1500);
+  timerPoll = setTimeout(poll, document.hidden ? 4000 : backend.modo === 'simulacao' ? 500 : 800);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 
