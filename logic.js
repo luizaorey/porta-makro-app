@@ -9,6 +9,8 @@ export const CFG_PADRAO = {
   folga_sensor_s: 3,    // tempo que o sensor leva para soltar ao sair de um extremo
 };
 
+export const ESPERA_SENSOR_MS = 10000;   // quanto se espera o fim de curso soltar depois do comando
+
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
 // Posição física lida pelos dois fins de curso.
@@ -23,7 +25,7 @@ export function posicaoDosSensores(aberto, fechado) {
 // pct_base null = posição desconhecida (ex.: alguém parou a porta pelo controle).
 export function pctEstimado(est, cfg, agoraMs) {
   if (est.pct_base == null) return null;
-  if (!est.mov_dir) return est.pct_base;
+  if (!est.mov_dir || est.mov_espera) return est.pct_base;
   const tempo = (est.mov_dir === 'abrindo' ? cfg.tempo_abrir_s : cfg.tempo_fechar_s) * 1000;
   const frac = (agoraMs - est.mov_inicio) / tempo;
   const delta = frac * 100 * (est.mov_dir === 'abrindo' ? 1 : -1);
@@ -62,16 +64,18 @@ export function derivar(est, cfg, agoraMs) {
     return v;
   }
 
-  // Saindo de um extremo: o sensor ainda pode estar ativo por instantes.
-  const saindoDoLimite =
-    est.mov_dir &&
-    ((fisica === 'aberta' && est.mov_dir === 'fechando') || (fisica === 'fechada' && est.mov_dir === 'abrindo')) &&
-    agoraMs - est.mov_inicio < cfg.folga_sensor_s * 1000;
+  // Comando recebido, porta ainda no extremo: só anima quando o fim de curso soltar.
+  const esperando = est.mov_espera &&
+    ((fisica === 'fechada' && est.mov_dir === 'abrindo') || (fisica === 'aberta' && est.mov_dir === 'fechando'));
 
-  if (fisica === 'aberta' && !saindoDoLimite) { v.rotulo = 'Porta aberta'; v.pct = 100; return v; }
-  if (fisica === 'fechada' && !saindoDoLimite) { v.rotulo = 'Porta fechada'; v.pct = 0; return v; }
+  if (fisica === 'aberta' || fisica === 'fechada') {
+    v.rotulo = fisica === 'aberta' ? 'Porta aberta' : 'Porta fechada';
+    v.pct = fisica === 'aberta' ? 100 : 0;
+    if (esperando) v.aviso = agoraMs - est.mov_inicio < ESPERA_SENSOR_MS - 2000 ? 'Aguardando a porta sair…' : 'A porta não saiu do lugar';
+    return v;
+  }
 
-  // Entre os limites (ou saindo de um): o movimento exibido é estimativa.
+  // Entre os limites: o movimento exibido é estimativa.
   v.posicao = 'entre';
   v.rotulo = 'Entre os limites';
   const pct = pctEstimado(est, cfg, agoraMs);

@@ -1,7 +1,7 @@
 // Modelo do "servidor": o que a nuvem faz com o que o ESP32 reporta.
 // É a especificação executável das regras. O modo simulação do app usa este módulo,
 // e supabase/migrations/001_porta.sql implementa as MESMAS regras em plpgsql.
-import { CFG_PADRAO, posicaoDosSensores, pctEstimado, diaLocal, isoDow, instanteDe, dataDe, horaRotulo } from './logic.js';
+import { CFG_PADRAO, ESPERA_SENSOR_MS, posicaoDosSensores, pctEstimado, diaLocal, isoDow, instanteDe, dataDe, horaRotulo } from './logic.js';
 
 export const REGRAS = {
   expira_cmd_s: 10,     // comando que não foi entregue em 10 s morre
@@ -41,6 +41,7 @@ function inicioMovimento(S, dir, sens, agora) {
   if ((dir === 'abrindo' && pos === 'aberta') || (dir === 'fechando' && pos === 'fechada')) return; // já no extremo
   const pct = pos === 'aberta' ? 100 : pos === 'fechada' ? 0 : pctEstimado(S.est, S.cfg, agora);
   S.est.pct_base = pct; S.est.mov_dir = dir; S.est.mov_inicio = agora;
+  S.est.mov_espera = pos === 'aberta' || pos === 'fechada';   // só conta o tempo quando o sensor soltar
 }
 
 // ESP32 -> nuvem, a cada ~1 s. Devolve os comandos que o ESP32 deve executar agora.
@@ -60,7 +61,7 @@ export function sincronizarDispositivo(S, { aberto, fechado, boot = false, ack =
     c.status = 'executado'; c.executado = agora;
     if (c.acao === 'abrir') inicioMovimento(S, 'abrindo', sens, agora);
     else if (c.acao === 'fechar') inicioMovimento(S, 'fechando', sens, agora);
-    else { prev.pct_base = pctEstimado(prev, S.cfg, agora); prev.mov_dir = null; prev.mov_inicio = null; }
+    else { prev.pct_base = pctEstimado(prev, S.cfg, agora); prev.mov_dir = null; prev.mov_inicio = null; prev.mov_espera = false; }
     evento(S, 'comando', agora, { origem: c.origem || 'app', usuario: c.usuario, msg: { abrir: 'Comando de abertura recebido', parar: 'Comando de parada recebido', fechar: 'Comando de fechamento recebido' }[c.acao], acao: c.acao });
   }
 
@@ -90,12 +91,18 @@ export function sincronizarDispositivo(S, { aberto, fechado, boot = false, ack =
       evento(S, 'falha_sensores', agora, { msg: 'Falha nos sensores: os dois fins de curso ativos.' });
     }
   }
-  // sensor prevalece. Exceção: logo depois de um comando que SAI do extremo, o fim de curso ainda pode ficar
-  // ativo por instantes (a porta ainda não saiu do lugar): não cancela o movimento antes da folga.
-  const saindo = d => prev.mov_dir === d && agora - prev.mov_inicio < S.cfg.folga_sensor_s * 1000;
-  if (pos === 'aberta') { prev.pct_base = 100; if (!saindo('fechando')) prev.mov_dir = null; }
-  else if (pos === 'fechada') { prev.pct_base = 0; if (!saindo('abrindo')) prev.mov_dir = null; }
-  else if (posAnt && (posAnt === 'aberta' || posAnt === 'fechada') && !prev.mov_dir) {
+  // o sensor sempre prevalece
+  if (prev.mov_espera) {
+    if ((prev.mov_dir === 'abrindo' && pos === 'fechada') || (prev.mov_dir === 'fechando' && pos === 'aberta')) {
+      if (agora - prev.mov_inicio > ESPERA_SENSOR_MS) { prev.mov_dir = null; prev.mov_inicio = null; prev.mov_espera = false; }
+    } else if (pos === 'entre') { prev.mov_espera = false; prev.mov_inicio = agora; }   // descolou
+    else { prev.mov_espera = false; prev.mov_dir = null; prev.mov_inicio = null; }
+  }
+  const aCaminho = () => S.cmds.some(c => c.status === 'entregue' && agora - c.criado < 10000 && c.acao === (posAnt === 'fechada' ? 'abrir' : 'fechar'));
+  if (pos === 'aberta' || pos === 'fechada') {
+    prev.pct_base = pos === 'aberta' ? 100 : 0;
+    if (!prev.mov_espera) { prev.mov_dir = null; prev.mov_inicio = null; }
+  } else if ((posAnt === 'aberta' || posAnt === 'fechada') && !prev.mov_dir && !aCaminho()) {
     prev.pct_base = null; // saiu de um extremo sem comando nosso: movimento desconhecido
   }
 
